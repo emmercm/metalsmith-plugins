@@ -1,12 +1,10 @@
 import http from 'http';
 import type Metalsmith from 'metalsmith';
 import { AddressInfo } from 'net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import zlib from 'zlib';
 
-import type { Options } from '../index.js';
-import HostLimiter from '../src/hostLimiter.js';
-import validUrl from '../src/httpValidator.js';
+import createUrlValidator, { HttpValidatorOptions } from '../src/httpValidator.js';
 
 type Handler = (req: http.IncomingMessage, res: http.ServerResponse) => void;
 
@@ -42,14 +40,10 @@ afterAll(async () => {
   });
 });
 
-/**
- * Every test uses its own unique paths, because validUrl() caches results by URL.
- */
-let pathCounter = 0;
-const uniquePath = (name: string) => {
-  pathCounter += 1;
-  return `/${name}-${pathCounter}`;
-};
+beforeEach(() => {
+  handlers.clear();
+  requests.length = 0;
+});
 
 const requestsFor = (path: string) => requests.filter((req) => req.url === path);
 
@@ -60,29 +54,33 @@ const debug = Object.assign(() => {}, {
 }) as unknown as Metalsmith.Debugger;
 
 /**
- * Validate every link concurrently, and return the error messages for the ones that failed.
+ * Validate every link concurrently with one validator, and return the error messages for
+ * the ones that failed.
  */
 const check = async (
   links: string[],
-  options: Options = {},
-  hostLimiter = new HostLimiter(Infinity),
+  options: Partial<HttpValidatorOptions> = {},
 ): Promise<string[]> => {
+  const validUrl = createUrlValidator(
+    {
+      timeout: 10_000,
+      attempts: 1,
+      userAgent: 'Mozilla/5.0',
+      parallelism: Infinity,
+      parallelismPerHost: Infinity,
+      ...options,
+    },
+    debug,
+  );
   const results = await Promise.all(
-    links.map(async (link) =>
-      validUrl(
-        /^https?:/i.test(link) ? link : origin + link,
-        { attempts: 1, ...options },
-        debug,
-        hostLimiter,
-      ),
-    ),
+    links.map(async (link) => validUrl(/^https?:/i.test(link) ? link : origin + link)),
   );
   return results.filter((result): result is string => result !== undefined);
 };
 
 describe('duplicate links', () => {
   it('should only request a URL once, no matter how many files link to it', async () => {
-    const path = uniquePath('duplicate');
+    const path = '/duplicate';
     handlers.set(path, (req, res) => {
       setTimeout(() => res.writeHead(200).end(), 50);
     });
@@ -94,7 +92,7 @@ describe('duplicate links', () => {
   });
 
   it('should only request a URL once, regardless of its fragment', async () => {
-    const path = uniquePath('fragment');
+    const path = '/fragment';
     handlers.set(path, (req, res) => {
       setTimeout(() => res.writeHead(200).end(), 50);
     });
@@ -118,13 +116,21 @@ describe('duplicate links', () => {
     ]);
 
     expect(errors).toEqual([]);
-    expect(requestsFor('/').filter((req) => req.headers.host === `localhost:${port}`)).toHaveLength(
-      1,
-    );
+    expect(requestsFor('/')).toHaveLength(1);
+  });
+
+  it('should not share checks between validators', async () => {
+    const path = '/separate';
+    handlers.set(path, (req, res) => res.writeHead(200).end());
+
+    expect(await check([path])).toEqual([]);
+    expect(await check([path])).toEqual([]);
+
+    expect(requestsFor(path)).toHaveLength(2);
   });
 
   it('should not re-request successful URLs', async () => {
-    const path = uniquePath('success');
+    const path = '/success';
     handlers.set(path, (req, res) => res.writeHead(200).end());
 
     const errors = await check([path], { attempts: 3 });
@@ -134,7 +140,7 @@ describe('duplicate links', () => {
   });
 
   it.each([1, 2, 3])('should make at most %i request(s) for a failed URL', async (attempts) => {
-    const path = uniquePath('failure');
+    const path = '/failure';
     handlers.set(path, (req, res) => res.writeHead(500).end());
 
     const errors = await check([path], { attempts });
@@ -143,18 +149,8 @@ describe('duplicate links', () => {
     expect(requestsFor(path)).toHaveLength(attempts);
   });
 
-  it('should make at most 3 requests for a failed URL by default', async () => {
-    const path = uniquePath('failure-default');
-    handlers.set(path, (req, res) => res.writeHead(500).end());
-
-    const errors = await check([path], { attempts: undefined });
-
-    expect(errors).toEqual(['HTTP 500']);
-    expect(requestsFor(path)).toHaveLength(3);
-  });
-
   it('should make at least 1 request', async () => {
-    const path = uniquePath('failure-zero');
+    const path = '/failure-zero';
     handlers.set(path, (req, res) => res.writeHead(500).end());
 
     const errors = await check([path], { attempts: 0 });
@@ -164,11 +160,89 @@ describe('duplicate links', () => {
   });
 });
 
+describe('retries', () => {
+  it.each([400, 404, 408, 410, 429, 500, 501, 503])('should retry an HTTP %i', async (status) => {
+    const path = '/failure';
+    handlers.set(path, (req, res) => res.writeHead(status).end());
+
+    const errors = await check([path], { attempts: 2 });
+
+    expect(errors).toEqual([`HTTP ${status}`]);
+    expect(requestsFor(path)).toHaveLength(2);
+  });
+
+  it('should retry network errors', async () => {
+    const path = '/network-error';
+    handlers.set(path, (req) => req.socket.destroy());
+
+    const errors = await check([path], { attempts: 2 });
+
+    expect(errors).toEqual(['socket hang up']);
+    expect(requestsFor(path)).toHaveLength(2);
+  });
+
+  it.each([
+    ['seconds', () => '1'],
+    ['an HTTP date', () => new Date(Date.now() + 1_500).toUTCString()],
+  ])('should wait for a Retry-After in %s', async (_, retryAfter) => {
+    const path = '/retry-after';
+    const times: number[] = [];
+    handlers.set(path, (req, res) => {
+      times.push(Date.now());
+      if (times.length === 1) {
+        res.writeHead(429, { 'retry-after': retryAfter() }).end();
+      } else {
+        res.writeHead(200).end();
+      }
+    });
+
+    const errors = await check([path], { attempts: 2 });
+
+    expect(errors).toEqual([]);
+    expect(times).toHaveLength(2);
+    // HTTP dates only have whole seconds
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(500);
+  });
+
+  it("should hold back the host's other requests during a Retry-After", async () => {
+    const times: { [path: string]: number } = {};
+    let limited = false;
+    handlers.set('/limited', (req, res) => {
+      if (limited) {
+        res.writeHead(200).end();
+        return;
+      }
+      limited = true;
+      times['/limited'] = Date.now();
+      res.writeHead(429, { 'retry-after': '1' }).end();
+    });
+    handlers.set('/next', (req, res) => {
+      times['/next'] = Date.now();
+      res.writeHead(200).end();
+    });
+
+    const errors = await check(['/limited', '/next'], { attempts: 2, parallelismPerHost: 1 });
+
+    expect(errors).toEqual([]);
+    expect(times['/next'] - times['/limited']).toBeGreaterThanOrEqual(900);
+  });
+
+  it('should not wait for a Retry-After longer than a minute', async () => {
+    const path = '/retry-after-long';
+    handlers.set(path, (req, res) => res.writeHead(503, { 'retry-after': '3600' }).end());
+
+    const errors = await check([path], { attempts: 3 });
+
+    expect(errors).toEqual(['HTTP 503']);
+    expect(requestsFor(path)).toHaveLength(1);
+  });
+});
+
 describe('parallelism per host', () => {
   it.each([1, 3])('should limit concurrent requests to %i per host', async (limit) => {
     let active = 0;
     let maxActive = 0;
-    const paths = Array.from({ length: 10 }, () => uniquePath('concurrent'));
+    const paths = Array.from({ length: 10 }, (_, idx) => `/concurrent-${idx}`);
     paths.forEach((path) => {
       handlers.set(path, (req, res) => {
         active += 1;
@@ -180,7 +254,7 @@ describe('parallelism per host', () => {
       });
     });
 
-    const errors = await check(paths, {}, new HostLimiter(limit));
+    const errors = await check(paths, { parallelismPerHost: limit });
 
     expect(errors).toEqual([]);
     expect(maxActive).toEqual(limit);
@@ -191,7 +265,7 @@ describe('total and per-host limits', () => {
   it('should saturate parallelism across many hosts', async () => {
     let active = 0;
     let maxActive = 0;
-    const paths = Array.from({ length: 10 }, () => uniquePath('saturate'));
+    const paths = Array.from({ length: 10 }, (_, idx) => `/saturate-${idx}`);
     paths.forEach((path) => {
       handlers.set(path, (req, res) => {
         active += 1;
@@ -205,8 +279,7 @@ describe('total and per-host limits', () => {
 
     const errors = await check(
       [...paths.slice(0, 5), ...paths.slice(5).map((path) => otherOrigin + path)],
-      {},
-      new HostLimiter(2, 4),
+      { parallelismPerHost: 2, parallelism: 4 },
     );
 
     expect(errors).toEqual([]);
@@ -216,7 +289,7 @@ describe('total and per-host limits', () => {
   it('should never exceed parallelism', async () => {
     let active = 0;
     let maxActive = 0;
-    const paths = Array.from({ length: 10 }, () => uniquePath('ceiling'));
+    const paths = Array.from({ length: 10 }, (_, idx) => `/ceiling-${idx}`);
     paths.forEach((path) => {
       handlers.set(path, (req, res) => {
         active += 1;
@@ -228,7 +301,7 @@ describe('total and per-host limits', () => {
       });
     });
 
-    const errors = await check(paths, {}, new HostLimiter(10, 3));
+    const errors = await check(paths, { parallelismPerHost: 10, parallelism: 3 });
 
     expect(errors).toEqual([]);
     expect(maxActive).toEqual(3);
@@ -264,12 +337,12 @@ describe('anti-bot challenges', () => {
       res
         .writeHead(403, { server: 'AkamaiGHost' })
         .end(
-          'Access Denied https&#x3a;&#x2f;&#x2f;errors&#x2e;edgesuite&#x2e;net and errors.edgesuite.net',
+          '<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n</HEAD><BODY>\n<H1>Access Denied</H1>\nReference&#32;&#35;18&#46;1<P>https&#58;&#47;&#47;errors&#46;edgesuite&#46;net&#47;18&#46;1</P>\n</BODY>\n</HTML>',
         ),
   };
 
   it.each(Object.keys(challenges))('should not report a %s as broken', async (name) => {
-    const path = uniquePath('challenge');
+    const path = '/challenge';
     handlers.set(path, challenges[name]);
 
     const errors = await check([path]);
@@ -279,7 +352,7 @@ describe('anti-bot challenges', () => {
   });
 
   it.each([403, 429, 503])('should report a genuine HTTP %i as broken', async (status) => {
-    const path = uniquePath('genuine');
+    const path = '/genuine';
     handlers.set(path, (req, res) => res.writeHead(status).end('<h1>Forbidden</h1>'));
 
     const errors = await check([path]);
@@ -288,7 +361,7 @@ describe('anti-bot challenges', () => {
   });
 
   it("should report Cloudflare's own error pages as broken", async () => {
-    const path = uniquePath('cloudflare-error');
+    const path = '/cloudflare-error';
     handlers.set(path, (req, res) =>
       res
         .writeHead(403, { server: 'cloudflare' })
@@ -303,7 +376,7 @@ describe('anti-bot challenges', () => {
   });
 
   it('should not report a Cloudflare firewall block as broken', async () => {
-    const path = uniquePath('cloudflare-block');
+    const path = '/cloudflare-block';
     handlers.set(path, (req, res) =>
       res
         .writeHead(403, { server: 'cloudflare' })
@@ -318,7 +391,7 @@ describe('anti-bot challenges', () => {
   });
 
   it('should report a genuine 403 behind Cloudflare as broken', async () => {
-    const path = uniquePath('cloudflare-genuine');
+    const path = '/cloudflare-genuine';
     handlers.set(path, (req, res) =>
       res.writeHead(403, { server: 'cloudflare' }).end('<h1>Forbidden</h1>'),
     );
@@ -328,8 +401,23 @@ describe('anti-bot challenges', () => {
     expect(errors).toEqual(['HTTP 403']);
   });
 
+  it("should report Akamai's own error pages as broken", async () => {
+    const path = '/akamai-error';
+    handlers.set(path, (req, res) =>
+      res
+        .writeHead(503, { server: 'AkamaiGHost' })
+        .end(
+          '<HTML><HEAD><TITLE>Service Unavailable</TITLE></HEAD><BODY><H1>Service Unavailable - Zero size object</H1>Reference&#32;&#35;18&#46;1<P>https&#58;&#47;&#47;errors&#46;edgesuite&#46;net&#47;18&#46;1</P></BODY></HTML>',
+        ),
+    );
+
+    const errors = await check([path]);
+
+    expect(errors).toEqual(['HTTP 503']);
+  });
+
   it('should not report a large challenge page as broken', async () => {
-    const path = uniquePath('large-challenge');
+    const path = '/large-challenge';
     handlers.set(path, (req, res) =>
       res
         .writeHead(403, { server: 'cloudflare' })
@@ -344,7 +432,7 @@ describe('anti-bot challenges', () => {
 
 describe('headers', () => {
   const headerNames = async (userAgent: string): Promise<string[]> => {
-    const path = uniquePath('headers');
+    const path = '/headers';
     handlers.set(path, (req, res) => res.writeHead(200).end());
 
     const errors = await check([path], { userAgent });
@@ -377,7 +465,7 @@ describe('headers', () => {
   });
 
   it('should send Chrome client hints that match the User-Agent', async () => {
-    const path = uniquePath('client-hints');
+    const path = '/client-hints';
     handlers.set(path, (req, res) => res.writeHead(200).end());
 
     await check([path], {

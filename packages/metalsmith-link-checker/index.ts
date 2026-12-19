@@ -1,4 +1,3 @@
-import async from 'async';
 import * as cheerio from 'cheerio';
 import deepmerge from 'deepmerge';
 import Metalsmith from 'metalsmith';
@@ -6,8 +5,7 @@ import path from 'path';
 import userAgents from 'top-user-agents';
 import { URL } from 'url';
 
-import HostLimiter from './src/hostLimiter.js';
-import validUrl from './src/httpValidator.js';
+import createUrlValidator from './src/httpValidator.js';
 
 export interface Options {
   html?: {
@@ -31,12 +29,7 @@ interface FilenameAndLinkWithResult extends FilenameAndLink {
   result?: string;
 }
 
-type Validator = (
-  link: string,
-  options: Options,
-  debug: Metalsmith.Debugger,
-  hostLimiter: HostLimiter,
-) => string | undefined | Promise<string | undefined>;
+type Validator = (link: string) => string | undefined | Promise<string | undefined>;
 
 /**
  * Return a fake user agent.
@@ -52,6 +45,25 @@ const urlParse = (input: string): URL | undefined => {
   } catch {
     return undefined;
   }
+};
+
+/**
+ * Deeply remove `undefined` and `null` values from plain objects, because deepmerge copies
+ * them over the defaults.
+ */
+const withoutNullish = <T>(value: T): T => {
+  if (
+    value === null ||
+    typeof value !== 'object' ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, child]) => child !== undefined && child !== null)
+      .map(([key, child]) => [key, withoutNullish(child)]),
+  ) as T;
 };
 
 /**
@@ -186,16 +198,6 @@ const validLocal = (files: { [key: string]: unknown }, src: string, dest: string
   return linkPath in files || path.join(linkPath, 'index.html').replace(/[/\\]/g, '/') in files;
 };
 
-const protocolValidators: { [key: string]: Validator } = {
-  'facetime:': validFacetime,
-  'facetime-audio:': validFacetime,
-  'http:': validUrl,
-  'https:': validUrl,
-  'mailto:': validMailto,
-  'sms:': validSms,
-  'tel:': validTel,
-};
-
 /**
  * Plugin entrypoint.
  */
@@ -217,19 +219,24 @@ export default (options: Options = {}): Metalsmith.Plugin => {
       parallelism: 100,
       parallelismPerHost: 2,
     } satisfies Options,
-    // deepmerge copies explicit `undefined` values over the defaults, so drop them first
-    Object.fromEntries(
-      Object.entries(options ?? {}).filter(([, value]) => value !== undefined),
-    ) as Options,
+    withoutNullish(options ?? {}),
   );
 
   return (files, metalsmith, done) => {
     const debug = metalsmith.debug('metalsmith-link-checker');
     debug('running with options: %O', defaultedOptions);
-    const hostLimiter = new HostLimiter(
-      defaultedOptions.parallelismPerHost,
-      defaultedOptions.parallelism,
-    );
+
+    // Every build gets its own validators, so that nothing is shared between builds
+    const validUrl = createUrlValidator(defaultedOptions, debug);
+    const protocolValidators: { [key: string]: Validator } = {
+      'facetime:': validFacetime,
+      'facetime-audio:': validFacetime,
+      'http:': validUrl,
+      'https:': validUrl,
+      'mailto:': validMailto,
+      'sms:': validSms,
+      'tel:': validTel,
+    };
 
     const normalizedFilenames = Object.keys(files).reduce(
       (reducer, filename) => {
@@ -255,29 +262,20 @@ export default (options: Options = {}): Metalsmith.Plugin => {
       .filter((filenameAndLink) => {
         const comparator = (re: RegExp) => re.test(filenameAndLink.link);
         return !ignore.some(comparator);
-      })
-      // Shuffle to try to disperse checking the same domain concurrently
-      .sort(() => Math.random() - 0.5);
+      });
 
     // For each link, find the files it is broken for
-    // Start every check at once: network requests are limited by `hostLimiter`, which
+    // Start every check at once: network requests are limited by the URL validator, which
     // enforces both `parallelism` and `parallelismPerHost`, and everything else is local
-    async.map(
-      filenamesAndLinks,
-      async (filenameAndLink: FilenameAndLink): Promise<FilenameAndLinkWithResult> => {
+    Promise.all(
+      filenamesAndLinks.map(async (filenameAndLink): Promise<FilenameAndLinkWithResult> => {
         const { filename, link } = filenameAndLink;
 
         // Validate links with a protocol (remote links)
         const linkUrl = urlParse(link);
         if (linkUrl && linkUrl.protocol) {
           if (protocolValidators[linkUrl.protocol] !== undefined) {
-            const result = await protocolValidators[linkUrl.protocol](
-              link,
-              defaultedOptions,
-              debug,
-              hostLimiter,
-            );
-            // Call the callback with the validation result
+            const result = await protocolValidators[linkUrl.protocol](link);
             return { ...filenameAndLink, result };
           }
 
@@ -290,52 +288,40 @@ export default (options: Options = {}): Metalsmith.Plugin => {
           ...filenameAndLink,
           result: validLocal(normalizedFilenames, filename, link) ? undefined : 'not found',
         };
-      },
-      (err, result) => {
-        if (err) {
-          done(err);
-          return;
-        }
+      }),
+    ).then((results) => {
+      const filenamesToLinkErrors = results
+        .filter((filenameAndLink) => filenameAndLink.result)
+        .reduce(
+          (obj, filenameAndLink) => {
+            if (!obj[filenameAndLink.filename]) {
+              obj[filenameAndLink.filename] = [];
+            }
+            obj[filenameAndLink.filename].push(
+              `${filenameAndLink.link} (${filenameAndLink.result})`,
+            );
+            return obj;
+          },
+          {} as { [key: string]: string[] },
+        );
 
-        if (!result) {
-          done();
-          return;
-        }
+      // Return a pretty formatted error if there are bad links
+      if (Object.keys(filenamesToLinkErrors).length) {
+        const message = Object.keys(filenamesToLinkErrors)
+          .sort()
+          .map((filename) => {
+            const output = filenamesToLinkErrors[filename]
+              .sort()
+              .map((linkError) => `  ${linkError}`)
+              .join('\n');
+            return `${filename}:\n${output}`;
+          })
+          .join('\n\n');
+        done(new Error(`Broken links found:\n\n${message}`));
+        return;
+      }
 
-        const filenamesToLinkErrors = result
-          .filter((falwr): falwr is FilenameAndLinkWithResult => falwr !== undefined)
-          .filter((filenameAndLink) => filenameAndLink.result)
-          .reduce(
-            (obj, filenameAndLink) => {
-              if (!obj[filenameAndLink.filename]) {
-                obj[filenameAndLink.filename] = [];
-              }
-              obj[filenameAndLink.filename].push(
-                `${filenameAndLink.link} (${filenameAndLink.result})`,
-              );
-              return obj;
-            },
-            {} as { [key: string]: string[] },
-          );
-
-        // Return a pretty formatted error if there are bad links
-        if (Object.keys(filenamesToLinkErrors).length) {
-          const message = Object.keys(filenamesToLinkErrors)
-            .sort()
-            .map((filename) => {
-              const output = filenamesToLinkErrors[filename]
-                .sort()
-                .map((linkError) => `  ${linkError}`)
-                .join('\n');
-              return `${filename}:\n${output}`;
-            })
-            .join('\n\n');
-          done(new Error(`Broken links found:\n\n${message}`));
-          return;
-        }
-
-        done();
-      },
-    );
+      done();
+    }, done);
   };
 };

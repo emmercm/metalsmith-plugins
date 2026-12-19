@@ -34,12 +34,12 @@ const maxConcurrency = async (
 
 describe('HostLimiter', () => {
   it.each([1, 2, 5])('should run at most %i tasks per host at a time', async (limit) => {
-    const max = await maxConcurrency(new HostLimiter(limit), ['a.com'], 10);
+    const max = await maxConcurrency(new HostLimiter(limit, Infinity), ['a.com'], 10);
     expect(max['a.com']).toEqual(limit);
   });
 
   it('should limit each host independently', async () => {
-    const max = await maxConcurrency(new HostLimiter(2), ['a.com', 'b.com', 'c.com'], 6);
+    const max = await maxConcurrency(new HostLimiter(2, Infinity), ['a.com', 'b.com', 'c.com'], 6);
     expect(max).toEqual({ 'a.com': 2, 'b.com': 2, 'c.com': 2 });
   });
 
@@ -94,16 +94,18 @@ describe('HostLimiter', () => {
   );
 
   it('should treat a limit below 1 as 1', async () => {
-    const max = await maxConcurrency(new HostLimiter(0), ['a.com'], 5);
+    const max = await maxConcurrency(new HostLimiter(0, Infinity), ['a.com'], 5);
     expect(max['a.com']).toEqual(1);
   });
 
   it('should return the task result', async () => {
-    await expect(new HostLimiter(1).run('a.com', async () => 'result')).resolves.toEqual('result');
+    await expect(new HostLimiter(1, Infinity).run('a.com', async () => 'result')).resolves.toEqual(
+      'result',
+    );
   });
 
   it('should release the slot when a task throws', async () => {
-    const limiter = new HostLimiter(1);
+    const limiter = new HostLimiter(1, Infinity);
     await expect(
       limiter.run('a.com', async () => {
         throw new Error('failed');
@@ -113,7 +115,7 @@ describe('HostLimiter', () => {
   });
 
   it('should run queued tasks in order', async () => {
-    const limiter = new HostLimiter(1);
+    const limiter = new HostLimiter(1, Infinity);
     const order: number[] = [];
     await Promise.all(
       [1, 2, 3, 4].map(async (i) =>

@@ -1,8 +1,3 @@
-interface Waiter {
-  host: string;
-  resolve: () => void;
-}
-
 /**
  * Limit the number of concurrent requests, both in total and to each host, so a single
  * site doesn't see a burst of requests that looks like a bot (or a DoS).
@@ -20,9 +15,18 @@ export default class HostLimiter {
 
   private readonly activePerHost = new Map<string, number>();
 
-  private readonly waiters: Waiter[] = [];
+  /**
+   * Waiting tasks, in order, for each host.
+   */
+  private readonly queues = new Map<string, (() => void)[]>();
 
-  constructor(limitPerHost: number, limitTotal = Infinity) {
+  /**
+   * Hosts that have waiting tasks and room for another one, in the order they became
+   * ready. These tasks are only waiting for room in the total.
+   */
+  private readonly readyHosts = new Set<string>();
+
+  constructor(limitPerHost: number, limitTotal: number) {
     // A NaN limit would never let anything start, so treat it as no limit instead of hanging
     const sanitize = (limit: number) => (Number.isNaN(limit) ? Infinity : Math.max(1, limit));
     this.limitPerHost = sanitize(limitPerHost);
@@ -38,10 +42,8 @@ export default class HostLimiter {
     }
   }
 
-  private canStart(host: string): boolean {
-    return (
-      this.activeTotal < this.limitTotal && (this.activePerHost.get(host) ?? 0) < this.limitPerHost
-    );
+  private hostHasRoom(host: string): boolean {
+    return (this.activePerHost.get(host) ?? 0) < this.limitPerHost;
   }
 
   private start(host: string): void {
@@ -52,12 +54,20 @@ export default class HostLimiter {
   private async acquire(host: string): Promise<void> {
     // Any earlier waiter for this host would have been started if there was room, so
     // starting right away can't jump ahead of one
-    if (this.canStart(host)) {
+    if (this.activeTotal < this.limitTotal && this.hostHasRoom(host)) {
       this.start(host);
       return;
     }
     await new Promise<void>((resolve) => {
-      this.waiters.push({ host, resolve });
+      const queue = this.queues.get(host);
+      if (queue) {
+        queue.push(resolve);
+      } else {
+        this.queues.set(host, [resolve]);
+      }
+      if (this.hostHasRoom(host)) {
+        this.readyHosts.add(host);
+      }
     });
   }
 
@@ -69,16 +79,28 @@ export default class HostLimiter {
     } else {
       this.activePerHost.set(host, active);
     }
+    if (this.queues.has(host)) {
+      this.readyHosts.add(host);
+    }
 
-    // Start the oldest waiters that now have room, skipping ones whose host is still busy
-    for (let idx = 0; idx < this.waiters.length && this.activeTotal < this.limitTotal;) {
-      const waiter = this.waiters[idx];
-      if (this.canStart(waiter.host)) {
-        this.waiters.splice(idx, 1);
-        this.start(waiter.host);
-        waiter.resolve();
-      } else {
-        idx += 1;
+    // Start waiting tasks while there is room, taking turns between ready hosts
+    for (const readyHost of this.readyHosts) {
+      if (this.activeTotal >= this.limitTotal) {
+        break;
+      }
+      this.readyHosts.delete(readyHost);
+      const queue = this.queues.get(readyHost) ?? [];
+      const resolve = queue.shift();
+      if (queue.length === 0) {
+        this.queues.delete(readyHost);
+      }
+      if (resolve) {
+        this.start(readyHost);
+        resolve();
+      }
+      if (this.queues.has(readyHost) && this.hostHasRoom(readyHost)) {
+        // Back of the line, behind the other ready hosts
+        this.readyHosts.add(readyHost);
       }
     }
   }
