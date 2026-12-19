@@ -77,6 +77,22 @@ describe('HostLimiter', () => {
     await Promise.all(tasks);
   });
 
+  it.each([
+    ['per-host', NaN, Infinity],
+    ['total', 2, NaN],
+  ])(
+    'should not hang when the %s limit is NaN',
+    { timeout: 1_000 },
+    async (_, limitPerHost, limitTotal) => {
+      const limiter = new HostLimiter(limitPerHost, limitTotal);
+      await expect(
+        Promise.all(
+          Array.from({ length: 3 }, async () => limiter.run('a.com', async () => 'done')),
+        ),
+      ).resolves.toEqual(['done', 'done', 'done']);
+    },
+  );
+
   it('should treat a limit below 1 as 1', async () => {
     const max = await maxConcurrency(new HostLimiter(0), ['a.com'], 5);
     expect(max['a.com']).toEqual(1);

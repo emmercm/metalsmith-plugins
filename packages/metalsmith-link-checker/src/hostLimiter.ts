@@ -23,8 +23,10 @@ export default class HostLimiter {
   private readonly waiters: Waiter[] = [];
 
   constructor(limitPerHost: number, limitTotal = Infinity) {
-    this.limitPerHost = Math.max(1, limitPerHost);
-    this.limitTotal = Math.max(1, limitTotal);
+    // A NaN limit would never let anything start, so treat it as no limit instead of hanging
+    const sanitize = (limit: number) => (Number.isNaN(limit) ? Infinity : Math.max(1, limit));
+    this.limitPerHost = sanitize(limitPerHost);
+    this.limitTotal = sanitize(limitTotal);
   }
 
   async run<T>(host: string, fn: () => Promise<T>): Promise<T> {

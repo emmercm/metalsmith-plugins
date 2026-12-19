@@ -54,6 +54,38 @@ describe('metalsmith-link-checker', () => {
   });
 });
 
+describe('undefined options', () => {
+  it.each(['parallelism', 'parallelismPerHost', 'attempts', 'timeout'])(
+    'should use the default when %s is undefined',
+    { timeout: 5_000 },
+    async (option) => {
+      const server = http.createServer((req, res) => res.writeHead(200).end());
+      await new Promise<void>((resolve) => {
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const { port } = server.address() as AddressInfo;
+
+      try {
+        const files: Metalsmith.Files = {
+          'index.html': {
+            contents: Buffer.from(`<a href="http://127.0.0.1:${port}/${option}">link</a>`),
+          },
+        };
+        const err = await new Promise<Error | null | undefined>((resolve) => {
+          linkChecker({ [option]: undefined })(files, Metalsmith(import.meta.dirname), resolve);
+        });
+
+        expect(err).toBeFalsy();
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => {
+          server.close(resolve);
+        });
+      }
+    },
+  );
+});
+
 describe('parallelism with parallelismPerHost', () => {
   it('should not let links waiting on a busy host block links to other hosts', async () => {
     // The busy host holds its responses until the other host gets a request (or a

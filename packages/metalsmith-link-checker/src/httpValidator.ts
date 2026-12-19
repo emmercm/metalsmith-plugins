@@ -172,7 +172,7 @@ const detectChallenge = (headers: http.IncomingHttpHeaders, body: string): strin
 
   if (
     header('server') === 'cloudflare' &&
-    /\/cdn-cgi\/challenge-platform\/|<title>Just a moment\.\.\.<\/title>|Attention Required! \| Cloudflare|id="cf-error-details"/i.test(
+    /\/cdn-cgi\/challenge-platform\/|<title>Just a moment\.\.\.<\/title>|Attention Required! \| Cloudflare/i.test(
       body,
     )
   ) {

@@ -287,6 +287,36 @@ describe('anti-bot challenges', () => {
     expect(errors).toEqual([`HTTP ${status}`]);
   });
 
+  it("should report Cloudflare's own error pages as broken", async () => {
+    const path = uniquePath('cloudflare-error');
+    handlers.set(path, (req, res) =>
+      res
+        .writeHead(403, { server: 'cloudflare' })
+        .end(
+          '<title>Direct IP access not allowed | Cloudflare</title><div id="cf-error-details">Error 1003</div>',
+        ),
+    );
+
+    const errors = await check([path]);
+
+    expect(errors).toEqual(['HTTP 403']);
+  });
+
+  it('should not report a Cloudflare firewall block as broken', async () => {
+    const path = uniquePath('cloudflare-block');
+    handlers.set(path, (req, res) =>
+      res
+        .writeHead(403, { server: 'cloudflare' })
+        .end(
+          '<title>Attention Required! | Cloudflare</title><div id="cf-error-details">Sorry, you have been blocked</div>',
+        ),
+    );
+
+    const errors = await check([path]);
+
+    expect(errors).toEqual([]);
+  });
+
   it('should report a genuine 403 behind Cloudflare as broken', async () => {
     const path = uniquePath('cloudflare-genuine');
     handlers.set(path, (req, res) =>

@@ -217,7 +217,10 @@ export default (options: Options = {}): Metalsmith.Plugin => {
       parallelism: 100,
       parallelismPerHost: 2,
     } satisfies Options,
-    options || {},
+    // deepmerge copies explicit `undefined` values over the defaults, so drop them first
+    Object.fromEntries(
+      Object.entries(options ?? {}).filter(([, value]) => value !== undefined),
+    ) as Options,
   );
 
   return (files, metalsmith, done) => {
