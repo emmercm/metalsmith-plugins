@@ -1,12 +1,13 @@
 import async from 'async';
 import * as cheerio from 'cheerio';
 import deepmerge from 'deepmerge';
-import http from 'http';
-import https from 'https';
 import Metalsmith from 'metalsmith';
 import path from 'path';
 import userAgents from 'top-user-agents';
 import { URL } from 'url';
+
+import HostLimiter from './src/hostLimiter.js';
+import validUrl from './src/httpValidator.js';
 
 export interface Options {
   html?: {
@@ -18,6 +19,7 @@ export interface Options {
   attempts?: number;
   userAgent?: string;
   parallelism?: number;
+  parallelismPerHost?: number;
 }
 
 interface FilenameAndLink {
@@ -33,6 +35,7 @@ type Validator = (
   link: string,
   options: Options,
   debug: Metalsmith.Debugger,
+  hostLimiter: HostLimiter,
 ) => string | undefined | Promise<string | undefined>;
 
 /**
@@ -110,122 +113,6 @@ const validFacetime = (link: string) => {
     }
   }
   return undefined;
-};
-
-/**
- * Build a browser-like header set for outbound requests, to reduce false-positive
- * 403s from anti-bot defenses. Sec-Ch-Ua client hints are only added when the
- * User-Agent looks Chromium-based, so they don't conflict with a Firefox/Safari UA.
- */
-const browserHeaders = (userAgent: string): { [key: string]: string } => {
-  const headers: { [key: string]: string } = {
-    'User-Agent': userAgent,
-    Accept:
-      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Accept-Encoding': 'gzip, deflate, br',
-    'Upgrade-Insecure-Requests': '1',
-    'Sec-Fetch-Site': 'none',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Dest': 'document',
-    'Sec-Fetch-User': '?1',
-    'Cache-Control': 'max-age=0',
-    Connection: 'keep-alive',
-  };
-
-  const chromeMatch = userAgent.match(/Chrome\/(\d+)/);
-  const isPureChromium = chromeMatch && !userAgent.includes('Edg/') && !userAgent.includes('OPR/');
-  if (isPureChromium) {
-    const version = chromeMatch[1];
-    headers['Sec-Ch-Ua'] =
-      `"Chromium";v="${version}", "Not(A:Brand";v="24", "Google Chrome";v="${version}"`;
-    headers['Sec-Ch-Ua-Mobile'] = '?0';
-    if (userAgent.includes('Macintosh')) {
-      headers['Sec-Ch-Ua-Platform'] = '"macOS"';
-    } else if (userAgent.includes('Windows')) {
-      headers['Sec-Ch-Ua-Platform'] = '"Windows"';
-    } else if (userAgent.includes('Linux')) {
-      headers['Sec-Ch-Ua-Platform'] = '"Linux"';
-    }
-  }
-
-  return headers;
-};
-
-const validUrlCache: { [key: string]: string | undefined } = {};
-/**
- * Validate a remote HTTP or HTTPS URL.
- */
-const validUrl = async (
-  link: string,
-  options: Options,
-  debug: Metalsmith.Debugger,
-  attempt = 1,
-): Promise<string | undefined> => {
-  if (link in validUrlCache) {
-    // Already validated
-    return validUrlCache[link];
-  }
-
-  const errorMessage = await new Promise<string | undefined>((resolve) => {
-    debug('checking URL: %s, attempt %i', link, attempt);
-    const library = link.slice(0, 5) === 'https' ? https : http;
-    const req = library.request(
-      link,
-      {
-        method: 'GET',
-        headers: browserHeaders(options.userAgent ?? ''),
-        timeout: options.timeout,
-        rejectUnauthorized: false,
-      },
-      (res) => {
-        debug('GET %s (%s)', link, res.statusCode);
-
-        // Discard the response body — only the status code matters here.
-        res.resume();
-
-        if (!res) {
-          resolve('no response');
-        } else if (res.statusCode && res.statusCode >= 400 && res.statusCode <= 599) {
-          resolve(`HTTP ${res.statusCode}`);
-        } else {
-          resolve(undefined);
-        }
-      },
-    );
-
-    req.on('error', (err) => {
-      debug.error('failed to GET URL "%s": %s', link, err);
-      resolve(err.message);
-    });
-
-    req.on('timeout', () => {
-      debug.error('failed to GET URL "%s": timeout', link);
-      req.destroy(); // cause an error
-    });
-
-    req.end();
-  });
-
-  // Retry some failures automatically, even if retrying isn't specified
-  if (errorMessage?.indexOf('EAI_AGAIN') !== -1 && attempt <= (options.attempts ?? 0) + 3) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, Math.min(1000, 100 * 2 ** attempt));
-    });
-    return validUrl(link, options, debug, attempt + 1);
-  }
-
-  // Retry failures if we haven't reached the retry limit
-  if (errorMessage && attempt <= (options.attempts ?? 0)) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, Math.min(1000, 100 * 2 ** attempt));
-    });
-    return validUrl(link, options, debug, attempt + 1);
-  }
-
-  // Otherwise, store the result and return
-  validUrlCache[link] = errorMessage;
-  return errorMessage;
 };
 
 /**
@@ -325,9 +212,10 @@ export default (options: Options = {}): Metalsmith.Plugin => {
         },
       },
       timeout: 10 * 1000,
-      attempts: 1,
+      attempts: 3,
       userAgent,
       parallelism: 100,
+      parallelismPerHost: 2,
     } satisfies Options,
     options || {},
   );
@@ -335,6 +223,10 @@ export default (options: Options = {}): Metalsmith.Plugin => {
   return (files, metalsmith, done) => {
     const debug = metalsmith.debug('metalsmith-link-checker');
     debug('running with options: %O', defaultedOptions);
+    const hostLimiter = new HostLimiter(
+      defaultedOptions.parallelismPerHost,
+      defaultedOptions.parallelism,
+    );
 
     const normalizedFilenames = Object.keys(files).reduce(
       (reducer, filename) => {
@@ -365,9 +257,10 @@ export default (options: Options = {}): Metalsmith.Plugin => {
       .sort(() => Math.random() - 0.5);
 
     // For each link, find the files it is broken for
-    async.mapLimit(
+    // Start every check at once: network requests are limited by `hostLimiter`, which
+    // enforces both `parallelism` and `parallelismPerHost`, and everything else is local
+    async.map(
       filenamesAndLinks,
-      defaultedOptions.parallelism,
       async (filenameAndLink: FilenameAndLink): Promise<FilenameAndLinkWithResult> => {
         const { filename, link } = filenameAndLink;
 
@@ -379,6 +272,7 @@ export default (options: Options = {}): Metalsmith.Plugin => {
               link,
               defaultedOptions,
               debug,
+              hostLimiter,
             );
             // Call the callback with the validation result
             return { ...filenameAndLink, result };
