@@ -84,7 +84,7 @@ The network timeout when checking external links in milliseconds.
 
 Type: `number` Default: `3`
 
-The number of times to attempt to check external links.
+The maximum number of requests to make for each external link, including retries.
 
 ### `userAgent` (optional)
 
@@ -96,7 +96,13 @@ The user agent to use when making network requests.
 
 Type: `number` Default: `100`
 
-The maximum number of async operations at a time.
+The maximum number of concurrent network requests, across all hosts.
+
+### `parallelismPerHost` (optional)
+
+Type: `number` Default: `2`
+
+The maximum number of concurrent network requests to any one host.
 
 ## Changelog
 
