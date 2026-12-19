@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.0 / 2026-12-19
+
+- Stopped re-rendering Markdown with `remark-stringify`.
+
 ## v1.0.0 / 2023-11-06
 
 - Converted to TypeScript, including type definitions.
