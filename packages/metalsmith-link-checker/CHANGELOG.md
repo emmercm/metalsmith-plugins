@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.3.0 / 2026-12-19
+
+- Stopped reporting firewall challenges as bad links.
+- Limited concurrent requests to each host (new `parallelismPerHost` option).
+- Tweaked the HTTP headers to look less like a bot.
+- Fixed `attempts` default to 3 to match the README.
+
 ## v2.2.0 / 2026-05-05
 
 - Removed `HEAD` HTTP requests, only `GET` requests are issued.
