@@ -25,6 +25,6 @@ jobs:
         run: |
           echo 'registry="https://registry.npmjs.org/"' > ./.npmrc
           echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" >> ./.npmrc
-          lerna publish --yes from-package
+          npx lerna publish --yes from-package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
