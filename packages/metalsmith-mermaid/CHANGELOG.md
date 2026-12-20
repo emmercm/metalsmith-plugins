@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.0 / 2026-12-19
+
+- Stopped re-rendering Markdown with `remark-stringify`.
+
 ## v1.1.0 / 2026-11-05
 
 - Added `iconPacks` and `iconPacksNamesAndUrls` options.

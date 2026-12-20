@@ -1,6 +1,6 @@
 {
   "name": "metalsmith-vega",
-  "version": "1.0.15",
+  "version": "1.1.0",
   "description": "A Metalsmith plugin to render Vega and Vega Lite visualizations in files.",
   "keywords": [
     "metalsmith",
@@ -51,7 +51,6 @@
     "async": "^3.2.6",
     "deepmerge": "^4.3.1",
     "remark-parse": "^11.0.0",
-    "remark-stringify": "^11.0.0",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.2.0",
     "vega": "^6.4.0",

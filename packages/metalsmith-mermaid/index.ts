@@ -2,14 +2,13 @@ import { renderMermaid } from '@mermaid-js/mermaid-cli';
 import async from 'async';
 import deepmerge from 'deepmerge';
 import { readFileSync } from 'fs';
-import { Html, Root } from 'mdast';
+import type { Code, List, Parent, RootContent } from 'mdast';
 import { MermaidConfig } from 'mermaid';
 import Metalsmith from 'metalsmith';
 import { createRequire } from 'module';
 import path from 'path';
 import puppeteer, { Browser } from 'puppeteer';
 import remarkParse from 'remark-parse';
-import remarkStringify from 'remark-stringify';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 import { pathToFileURL } from 'url';
@@ -76,32 +75,126 @@ const mermaidToSvg = async (
   );
 };
 
-const remarkMermaid =
+/**
+ * Replace each code block that `render` returns HTML for, in the original source, so the rest of
+ * the Markdown is left exactly as written (re-stringifying the whole file would reformat syntax
+ * remark doesn't know, e.g. GFM and templates).
+ */
+const replaceCodeBlocks = async (
+  contents: string,
+  render: (node: Code) => Promise<string> | undefined,
+): Promise<string> => {
+  const tree = unified().use(remarkParse).parse(contents);
+
+  const parents = new Map<unknown, Parent>();
+  // Inside a tight list item the SVG can share a paragraph with adjacent text, because tight list
+  // items don't wrap paragraphs in <p>, while a blank line would loosen the whole list
+  const joinsParagraph = (node: Code, sibling: RootContent | undefined): boolean => {
+    const listItem = parents.get(node);
+    const list = parents.get(listItem) as List | undefined;
+    return (
+      sibling?.type === 'paragraph' &&
+      listItem?.type === 'listItem' &&
+      list !== undefined &&
+      !list.spread &&
+      !list.children.some((item) => item.spread)
+    );
+  };
+  // Whether the line after `node` starts another item of a list that `node` is inside
+  const followedBySiblingListItem = (node: Code): boolean => {
+    let child: unknown = node;
+    for (let parent = parents.get(child); parent; parent = parents.get(child)) {
+      const index = parent.children.indexOf(child as RootContent);
+      if (index < parent.children.length - 1) {
+        return (child as RootContent).type === 'listItem';
+      }
+      child = parent;
+    }
+    return false;
+  };
+
+  const blocks: {
+    start: number;
+    end: number;
+    html: Promise<string>;
+    separateBefore: boolean;
+    separateAfter: boolean;
+  }[] = [];
+  visit(tree, (node, index, parent) => {
+    if (parent) {
+      parents.set(node, parent);
+    }
+    if (node.type !== 'code' || index === undefined || !parent) {
+      return;
+    }
+    // `position` is optional in the unist types, but always set on parsed nodes
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) {
+      return;
+    }
+    const html = render(node);
+    if (html) {
+      blocks.push({
+        start,
+        end,
+        html,
+        // Unlike a code fence, HTML can't interrupt a paragraph, and the text right after it
+        // would join it, so it needs blank lines to separate it from adjacent content
+        separateBefore: index > 0 && !joinsParagraph(node, parent.children[index - 1]),
+        separateAfter:
+          !followedBySiblingListItem(node) && !joinsParagraph(node, parent.children[index + 1]),
+      });
+    }
+  });
+  const htmls = await Promise.all(blocks.map((block) => block.html));
+
+  let result = contents;
+  // Replace back-to-front so the offsets of the blocks still to be replaced stay valid
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const { start, end, separateBefore, separateAfter } = blocks[i];
+
+    // Continue any container (list item, blockquote) the code block is in, e.g. `> - ` → `>   `
+    const lineStart = contents.lastIndexOf('\n', start - 1) + 1;
+    const linePrefix = contents.slice(lineStart, start);
+    const prefix = linePrefix.replace(/[^>\s]/g, ' ');
+    const html = htmls[i].replace(/\n/g, `\n${prefix}`);
+
+    // Blank lines stay in the same container, e.g. `>` in a blockquote
+    const blankLine = prefix.trimEnd();
+    const hasContent = (line: string): boolean => /[^>\s]/.test(line);
+    const previousLine = contents.slice(contents.lastIndexOf('\n', lineStart - 2) + 1, lineStart);
+    const nextLineStart = contents.indexOf('\n', end) + 1;
+    const nextLineEnd = contents.indexOf('\n', nextLineStart);
+    const nextLine = contents.slice(nextLineStart, nextLineEnd === -1 ? undefined : nextLineEnd);
+    const blankBefore = separateBefore && hasContent(previousLine);
+    const blankAfter = separateAfter && nextLineStart > 0 && hasContent(nextLine);
+
+    result =
+      result.slice(0, lineStart) +
+      (blankBefore ? `${blankLine}\n` : '') +
+      linePrefix +
+      html +
+      (blankAfter ? `\n${blankLine}` : '') +
+      result.slice(end);
+  }
+  return result;
+};
+
+const renderDiagram =
   (
     browser: Browser,
     mermaidOptions: MermaidConfig,
     iconPacks: IconPacks,
     debug: Metalsmith.Debugger,
   ) =>
-  async (tree: Root) => {
-    const promises: Promise<unknown>[] = [];
-    visit(tree, 'code', (node, idx, parent) => {
-      if ((node.lang || '').toLowerCase() !== 'mermaid' || idx === undefined || !parent) {
-        return;
-      }
+  (node: Code): Promise<string> | undefined => {
+    if ((node.lang || '').toLowerCase() !== 'mermaid') {
+      return undefined;
+    }
 
-      debug('rendering %s beginning with: %s', node.lang, node.value.slice(0, 100));
-      const promise = mermaidToSvg(browser, node.value, mermaidOptions, iconPacks).then((svg) => {
-        const newNode: Html = {
-          type: 'html',
-          value: svg,
-        };
-
-        parent.children.splice(idx, 1, newNode);
-      });
-      promises.push(promise);
-    });
-    await Promise.all(promises);
+    debug('rendering %s beginning with: %s', node.lang, node.value.slice(0, 100));
+    return mermaidToSvg(browser, node.value, mermaidOptions, iconPacks);
   };
 
 /**
@@ -198,20 +291,15 @@ export default (options: Options = {}): Metalsmith.Plugin => {
 
     const browser = await puppeteer.launch();
 
+    const render = renderDiagram(browser, defaultedOptions.mermaid, iconPacks, debug);
+
     const markdownFiles = metalsmith.match(defaultedOptions.markdown, Object.keys(files));
     async.eachLimit(
       markdownFiles,
       1,
       async.asyncify(async (filename: string) => {
         const file = files[filename];
-
-        const tree = await unified()
-          .use(remarkParse)
-          .use(remarkMermaid, browser, defaultedOptions.mermaid, iconPacks, debug)
-          .use(remarkStringify)
-          .process(file.contents.toString());
-
-        file.contents = Buffer.from(tree.value as string);
+        file.contents = Buffer.from(await replaceCodeBlocks(file.contents.toString(), render));
       }),
       async (err) => {
         await browser.close();
