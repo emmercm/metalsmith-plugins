@@ -104,7 +104,7 @@ describe('metalsmith-shellcheck (standalone)', () => {
     expect(String(err)).toContain('> 2 | rm -rf $DIR/*');
   });
 
-  it('should only apply front matter excludes to their own file', async () => {
+  it('should only apply frontmatter excludes to their own file', async () => {
     const err = await Metalsmith('test/fixtures/markdown-frontmatter-exclude')
       .use((files) => {
         files['other.md'] = { contents: Buffer.from('```bash\nrm -rf $DIR/*\n```\n') };
@@ -119,7 +119,7 @@ describe('metalsmith-shellcheck (standalone)', () => {
     expect(String(err)).not.toContain('index.md:');
   });
 
-  it('should combine front matter excludes with the exclude option', async () => {
+  it('should combine frontmatter excludes with the exclude option', async () => {
     await expect(
       Metalsmith('test/fixtures/passes')
         .use((files) => {
@@ -133,7 +133,7 @@ describe('metalsmith-shellcheck (standalone)', () => {
     ).resolves.toBeDefined();
   });
 
-  it('should reject invalid front matter excludes', async () => {
+  it('should reject invalid frontmatter excludes', async () => {
     await expect(
       Metalsmith('test/fixtures/passes')
         .use((files) => {
@@ -144,6 +144,6 @@ describe('metalsmith-shellcheck (standalone)', () => {
         })
         .use(shellcheck())
         .process(),
-    ).rejects.toThrow('Invalid front matter "shellcheck.exclude"');
+    ).rejects.toThrow('Invalid frontmatter "shellcheck.exclude"');
   });
 });

@@ -1,17 +1,16 @@
-import * as cheerio from 'cheerio';
 import deepmerge from 'deepmerge';
 import Metalsmith from 'metalsmith';
 import path from 'path';
 import userAgents from 'top-user-agents';
 import { URL } from 'url';
 
+import htmlLinks, { HtmlTags } from './src/htmlLinks.js';
 import createUrlValidator from './src/httpValidator.js';
+import markdownLinks from './src/markdownLinks.js';
 
 export interface Options {
-  html?: {
-    pattern?: string;
-    tags?: { [key: string]: string | string[] };
-  };
+  html?: false | null | HtmlOptions;
+  markdown?: false | null | MarkdownOptions;
   ignore?: string[] | RegExp[];
   timeout?: number;
   attempts?: number;
@@ -20,9 +19,21 @@ export interface Options {
   parallelismPerHost?: number;
 }
 
+export interface HtmlOptions {
+  pattern?: string | false | null;
+  tags?: HtmlTags;
+}
+
+export interface MarkdownOptions {
+  pattern?: string | false | null;
+  checkFrontmatter?: boolean;
+}
+
 interface FilenameAndLink {
   filename: string;
   link: string;
+  // The file that a link to a folder points to, e.g. `index.html`
+  directoryIndex: string;
 }
 
 interface FilenameAndLinkWithResult extends FilenameAndLink {
@@ -48,6 +59,26 @@ const urlParse = (input: string): URL | undefined => {
 };
 
 /**
+ * Resolve a file type's glob pattern. A falsy `section` or `section.pattern` disables checking
+ * that file type, and an undefined one uses the default.
+ */
+const resolvePattern = (
+  section: Options['html'] | Options['markdown'],
+  defaultPattern: string,
+): string | undefined => {
+  if (section === undefined) {
+    return defaultPattern;
+  }
+  if (!section) {
+    return undefined;
+  }
+  if (section.pattern === undefined) {
+    return defaultPattern;
+  }
+  return section.pattern || undefined;
+};
+
+/**
  * Deeply remove `undefined` and `null` values from plain objects, because deepmerge copies
  * them over the defaults.
  */
@@ -67,39 +98,25 @@ const withoutNullish = <T>(value: T): T => {
 };
 
 /**
- * Gather all links from all HTML files.
+ * Gather all links from all files that match a pattern, using a format-specific extractor.
  */
-const htmlLinks = (
+const gatherLinks = (
   metalsmith: Metalsmith,
   files: Metalsmith.Files,
-  options: Options,
-): FilenameAndLink[] => {
-  // For each HTML file that matches the given pattern
-  const htmlFiles = metalsmith.match(options.html?.pattern ?? '**/*', Object.keys(files));
-  return htmlFiles.reduce((arr, filename) => {
-    const file = files[filename];
-    const $ = cheerio.load(file.contents);
-
-    const normalizedFilename = filename.replace(/[/\\]/g, '/');
-    return arr.concat(
-      // For each given tag
-      ...Object.keys(options.html?.tags ?? {}).map((tag) => {
-        let attributes = (options.html?.tags ?? {})[tag];
-        if (!Array.isArray(attributes)) {
-          attributes = [attributes];
-        }
-
-        return attributes
-          .flatMap((attribute) =>
-            $(`${tag}[${attribute}][${attribute}!=''][rel!='preconnect']`)
-              .map((i, elem) => $(elem).attr(attribute))
-              .get(),
-          )
-          .map((link) => ({ filename: normalizedFilename, link }) satisfies FilenameAndLink);
-      }),
-    );
-  }, [] as FilenameAndLink[]);
-};
+  pattern: string | undefined,
+  directoryIndex: string,
+  extract: (contents: Buffer) => string[],
+): FilenameAndLink[] =>
+  // An undefined pattern means this file type is disabled
+  (pattern === undefined ? [] : metalsmith.match(pattern, Object.keys(files))).flatMap(
+    (filename) => {
+      const normalizedFilename = filename.replace(/[/\\]/g, '/');
+      return extract(files[filename].contents).map(
+        (link) =>
+          ({ filename: normalizedFilename, link, directoryIndex }) satisfies FilenameAndLink,
+      );
+    },
+  );
 
 /**
  * Validate a FaceTime link.
@@ -177,9 +194,25 @@ const validTel = (link: string) => {
 };
 
 /**
+ * Decode a percent-encoded link, or return undefined if it isn't validly encoded.
+ */
+const decodeLink = (link: string): string | undefined => {
+  try {
+    return decodeURIComponent(link);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
  * Return if a `dest` link from a `src` file is valid or not.
  */
-const validLocal = (files: { [key: string]: unknown }, src: string, dest: string) => {
+const validLocal = (
+  files: { [key: string]: unknown },
+  src: string,
+  dest: string,
+  directoryIndex: string,
+) => {
   // TODO: anchor validation
   // Strip trailing anchor link
   const destNormalized = dest.replace(/#.*$/, '');
@@ -189,38 +222,77 @@ const validLocal = (files: { [key: string]: unknown }, src: string, dest: string
     return true;
   }
 
+  // Links are often percent-encoded (e.g. spaces as `%20`), but files might not be
+  const destDecoded = decodeLink(destNormalized);
+  return (
+    existsLocal(files, src, destNormalized, directoryIndex) ||
+    (destDecoded !== undefined && existsLocal(files, src, destDecoded, directoryIndex))
+  );
+};
+
+/**
+ * Return if a `dest` path from a `src` file exists or not.
+ */
+const existsLocal = (
+  files: { [key: string]: unknown },
+  src: string,
+  destNormalized: string,
+  directoryIndex: string,
+) => {
+  // Root-relative links (e.g. `/about.html`) are relative to the build root, not the linking file
+  if (destNormalized.startsWith('/')) {
+    const rootPath = destNormalized.replace(/^\/+/, '');
+    return (
+      (rootPath !== '' && rootPath in files) ||
+      path.join(rootPath, directoryIndex).replace(/[/\\]/g, '/') in files
+    );
+  }
+
   const linkPath = path.join(path.dirname(src), destNormalized).replace(/[/\\]/g, '/');
   // Reference to self is always valid
   if (linkPath === '' || linkPath === '.' || linkPath === './') {
     return true;
   }
 
-  return linkPath in files || path.join(linkPath, 'index.html').replace(/[/\\]/g, '/') in files;
+  return linkPath in files || path.join(linkPath, directoryIndex).replace(/[/\\]/g, '/') in files;
 };
 
 /**
  * Plugin entrypoint.
  */
 export default (options: Options = {}): Metalsmith.Plugin => {
-  const defaultedOptions = deepmerge(
-    {
-      html: {
-        pattern: '**/*.html',
-        tags: {
+  // `html` and `markdown` can be falsy, so they're resolved separately from the other options
+  const { html, markdown, ...otherOptions }: Options = options ?? {};
+  const defaultedOptions = {
+    ...deepmerge<Required<Omit<Options, 'html' | 'markdown' | 'ignore'>>, typeof otherOptions>(
+      {
+        timeout: 10 * 1000,
+        attempts: 3,
+        userAgent,
+        parallelism: 100,
+        parallelismPerHost: 2,
+      },
+      withoutNullish(otherOptions),
+    ),
+    html: {
+      pattern: resolvePattern(html, '**/*.html'),
+      // Custom tags are added to the defaults, even if HTML files aren't checked, because they're
+      // also used for raw HTML in markdown files
+      tags: deepmerge(
+        {
           a: 'href',
           img: ['src', 'data-src'],
           link: 'href',
           script: 'src',
-        },
-      },
-      timeout: 10 * 1000,
-      attempts: 3,
-      userAgent,
-      parallelism: 100,
-      parallelismPerHost: 2,
-    } satisfies Options,
-    withoutNullish(options ?? {}),
-  );
+        } satisfies HtmlTags,
+        withoutNullish((html && html.tags) || {}),
+      ),
+    },
+    markdown: {
+      pattern: resolvePattern(markdown, '**/*.md'),
+      checkFrontmatter: (markdown && markdown.checkFrontmatter) || false,
+    },
+  };
 
   return (files, metalsmith, done) => {
     const debug = metalsmith.debug('metalsmith-link-checker');
@@ -248,15 +320,29 @@ export default (options: Options = {}): Metalsmith.Plugin => {
 
     // Gather a list of filename + link combinations, and remove ignored links
     const ignore = (defaultedOptions.ignore ?? []).map((pattern) => new RegExp(pattern));
+    const seen = new Set<string>();
     const filenamesAndLinks = [
-      ...htmlLinks(metalsmith, files, defaultedOptions),
+      ...gatherLinks(metalsmith, files, defaultedOptions.html.pattern, 'index.html', (contents) =>
+        htmlLinks(contents, defaultedOptions.html.tags),
+      ),
+      ...gatherLinks(metalsmith, files, defaultedOptions.markdown.pattern, 'index.md', (contents) =>
+        markdownLinks(
+          contents,
+          defaultedOptions.html.tags,
+          defaultedOptions.markdown.checkFrontmatter,
+        ),
+      ),
       // TODO: CSS files
       // TODO: manifest files
     ]
       // Filter this out if this a duplicate of an item earlier in the array
-      .filter((v1, idx, arr) => {
-        const comparator = (v2: FilenameAndLink) => JSON.stringify(v1) === JSON.stringify(v2);
-        return arr.findIndex(comparator) === idx;
+      .filter(({ filename, link }) => {
+        const key = `${filename}\0${link}`;
+        if (seen.has(key)) {
+          return false;
+        }
+        seen.add(key);
+        return true;
       })
       // Filter this out if any ignore regex matches
       .filter((filenameAndLink) => {
@@ -269,7 +355,7 @@ export default (options: Options = {}): Metalsmith.Plugin => {
     // enforces both `parallelism` and `parallelismPerHost`, and everything else is local
     Promise.all(
       filenamesAndLinks.map(async (filenameAndLink): Promise<FilenameAndLinkWithResult> => {
-        const { filename, link } = filenameAndLink;
+        const { filename, link, directoryIndex } = filenameAndLink;
 
         // Validate links with a protocol (remote links)
         const linkUrl = urlParse(link);
@@ -286,7 +372,9 @@ export default (options: Options = {}): Metalsmith.Plugin => {
         // Validate local files
         return {
           ...filenameAndLink,
-          result: validLocal(normalizedFilenames, filename, link) ? undefined : 'not found',
+          result: validLocal(normalizedFilenames, filename, link, directoryIndex)
+            ? undefined
+            : 'not found',
         };
       }),
     ).then((results) => {

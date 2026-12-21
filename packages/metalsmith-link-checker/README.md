@@ -7,7 +7,7 @@
 [![codecov: coverage](https://img.shields.io/codecov/c/github/emmercm/metalsmith-plugins?flag=metalsmith-link-checker&logo=codecov&logoColor=white)](https://codecov.io/gh/emmercm/metalsmith-link-checker)
 [![license](https://img.shields.io/github/license/emmercm/metalsmith-plugins?color=blue)](https://github.com/emmercm/metalsmith-plugins/blob/main/LICENSE)
 
-A Metalsmith plugin to check for local and remote broken links.
+A Metalsmith plugin to check for local and remote broken links in HTML and Markdown files.
 
 This plugin checks a number of different link types and protocols:
 
@@ -51,7 +51,7 @@ Metalsmith(__dirname)
 
 Type: `string` Default: `"**/*.html"`
 
-A [micromatch](https://www.npmjs.com/package/micromatch) glob pattern to find HTML files.
+A [micromatch](https://www.npmjs.com/package/micromatch) glob pattern to find HTML files. Set to a falsy value (e.g. `false`, `undefined`) to disable checking HTML files.
 
 ### `html.tags` (optional)
 
@@ -67,6 +67,18 @@ Type: `object` Default:
 ```
 
 An object of what tags and attributes to look for links in.
+
+### `markdown.pattern` (optional)
+
+Type: `string` Default: `"**/*.md"`
+
+A [micromatch](https://www.npmjs.com/package/micromatch) glob pattern to find Markdown files. Set to a falsy value (e.g. `false`, `undefined`) to disable checking Markdown files.
+
+### `markdown.checkFrontmatter` (optional)
+
+Type: `boolean` Default: `false`
+
+Whether to check links in Markdown files' frontmatter. This only matters if frontmatter hasn't already been removed from files' contents, such as with `metalsmith.frontmatter(false)`.
 
 ### `ignore` (optional)
 

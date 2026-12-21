@@ -1,0 +1,11 @@
+{
+  "options": {
+    "html": {
+      "pattern": false,
+      "tags": {
+        "iframe": "src"
+      }
+    }
+  },
+  "error": "Broken links found:\n\nindex.md:\n  frame.html (not found)\n  missing.png (not found)"
+}
