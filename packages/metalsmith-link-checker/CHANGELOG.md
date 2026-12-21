@@ -2,7 +2,7 @@
 
 ## v2.4.0 / 2026-12-20
 
-- Added link checking of markdown files (new `markdown.pattern` and `markdown.checkFrontmatter` options).
+- Added link checking of Markdown files (new `markdown.pattern` and `markdown.checkFrontmatter` options).
 - `html` and `html.pattern` can be set to a falsy value to disable checking HTML files.
 - Fixed root-relative local links (e.g. `/about.html`) being resolved from the linking file's folder rather than the build root.
 - Fixed percent-encoded local links (e.g. `my%20file.html`) being reported as broken.

@@ -45,6 +45,38 @@ beforeEach(() => {
   requests.length = 0;
 });
 
+/**
+ * Track the most requests that are handled at once. Each response is held until `expected`
+ * requests are in flight together (plus a moment more), so that a slow request (e.g. a slow `localhost` lookup on a
+ * CI runner) can't finish before the others arrive. Responses are released after a timeout if
+ * `expected` is never reached, so that a limit that's too low fails rather than hangs.
+ */
+const concurrencyTracker = (expected: number) => {
+  let active = 0;
+  let maxActive = 0;
+  let held: (() => void)[] = [];
+  const release = () => {
+    const releasing = held;
+    held = [];
+    releasing.forEach((respond) => respond());
+  };
+  const handler: Handler = (req, res) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    held.push(() => {
+      active -= 1;
+      res.writeHead(200).end();
+    });
+    if (active >= expected) {
+      // Keep holding briefly, so that requests beyond `expected` are counted if they're let through
+      setTimeout(release, 25);
+    } else {
+      setTimeout(release, 500);
+    }
+  };
+  return { handler, maxActive: () => maxActive };
+};
+
 const requestsFor = (path: string) => requests.filter((req) => req.url === path);
 
 const debug = Object.assign(() => {}, {
@@ -240,42 +272,22 @@ describe('retries', () => {
 
 describe('parallelism per host', () => {
   it.each([1, 3])('should limit concurrent requests to %i per host', async (limit) => {
-    let active = 0;
-    let maxActive = 0;
+    const tracker = concurrencyTracker(limit);
     const paths = Array.from({ length: 10 }, (_, idx) => `/concurrent-${idx}`);
-    paths.forEach((path) => {
-      handlers.set(path, (req, res) => {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        setTimeout(() => {
-          active -= 1;
-          res.writeHead(200).end();
-        }, 25);
-      });
-    });
+    paths.forEach((path) => handlers.set(path, tracker.handler));
 
     const errors = await check(paths, { parallelismPerHost: limit });
 
     expect(errors).toEqual([]);
-    expect(maxActive).toEqual(limit);
+    expect(tracker.maxActive()).toEqual(limit);
   });
 });
 
 describe('total and per-host limits', () => {
   it('should saturate parallelism across many hosts', async () => {
-    let active = 0;
-    let maxActive = 0;
+    const tracker = concurrencyTracker(4);
     const paths = Array.from({ length: 10 }, (_, idx) => `/saturate-${idx}`);
-    paths.forEach((path) => {
-      handlers.set(path, (req, res) => {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        setTimeout(() => {
-          active -= 1;
-          res.writeHead(200).end();
-        }, 25);
-      });
-    });
+    paths.forEach((path) => handlers.set(path, tracker.handler));
 
     const errors = await check(
       [...paths.slice(0, 5), ...paths.slice(5).map((path) => otherOrigin + path)],
@@ -283,7 +295,7 @@ describe('total and per-host limits', () => {
     );
 
     expect(errors).toEqual([]);
-    expect(maxActive).toEqual(4);
+    expect(tracker.maxActive()).toEqual(4);
   });
 
   it('should never exceed parallelism', async () => {
