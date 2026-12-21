@@ -1,6 +1,6 @@
 {
   "name": "metalsmith-link-checker",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "A Metalsmith plugin to check for broken links.",
   "keywords": [
     "metalsmith",
@@ -50,7 +50,11 @@
   "dependencies": {
     "cheerio": "^1.2.0",
     "deepmerge": "^4.3.1",
-    "top-user-agents": "^2.1.144"
+    "remark-frontmatter": "^5.0.0",
+    "remark-parse": "^11.0.0",
+    "top-user-agents": "^2.1.144",
+    "unified": "^11.0.5",
+    "unist-util-visit": "^5.2.0"
   },
   "peerDependencies": {
     "metalsmith": "^2.5.0"
