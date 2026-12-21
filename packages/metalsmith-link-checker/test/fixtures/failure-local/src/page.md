@@ -8,4 +8,8 @@
 
 <img src="raw-missing.png">
 
-[self](index.md)
+[self](page.md)
+
+[root](/)
+
+[folder](guides/)

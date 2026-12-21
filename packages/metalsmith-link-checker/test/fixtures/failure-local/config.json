@@ -1,8 +1,10 @@
 {
   "options": {
+    "html": {},
+    "markdown": {},
     "ignore": [
       ".*\\.jpg"
     ]
   },
-  "error": "Broken links found:\n\nabout/index.html:\n  ../static/logo.png (not found)\n  static/script.js (not found)\n\nindex.html:\n  ../static/script.js (not found)\n  static/logo.png (not found)"
+  "error": "Broken links found:\n\nabout/index.html:\n  ../static/logo.png (not found)\n  static/script.js (not found)\n\nblog/index.html:\n  /about.html (not found)\n\nindex.html:\n  ../static/script.js (not found)\n  static/logo.png (not found)\n\nlinks.html:\n  bad%E0%A4%A.html (not found)\n  docs/ (not found)\n\npage.md:\n  ./gone.md (not found)\n  / (not found)\n  guides/ (not found)\n  missing.md (not found)\n  raw-missing.png (not found)\n  static/missing.png (not found)"
 }
