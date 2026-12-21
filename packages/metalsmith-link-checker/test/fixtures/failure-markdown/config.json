@@ -1,0 +1,4 @@
+{
+  "options": {},
+  "error": "Broken links found:\n\nindex.md:\n  ./gone.md (not found)\n  missing.md (not found)\n  raw-missing.png (not found)\n  static/missing.png (not found)"
+}
