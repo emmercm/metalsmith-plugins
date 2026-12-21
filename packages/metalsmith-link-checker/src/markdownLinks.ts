@@ -5,9 +5,9 @@ import { visit } from 'unist-util-visit';
 
 import htmlLinks, { HtmlTags } from './htmlLinks.js';
 
-// Front matter becomes its own node, which is never searched for links
+// Frontmatter becomes its own node, which is never searched for links
 const parserWithoutFrontmatter = unified().use(remarkParse).use(remarkFrontmatter);
-// Front matter is parsed as markdown, the same as the rest of the document
+// Frontmatter is parsed as markdown, the same as the rest of the document
 const parserWithFrontmatter = unified().use(remarkParse);
 
 /**

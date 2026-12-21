@@ -142,7 +142,7 @@ startWorker({ postMessage: (m) => parentPort.postMessage(m), onMessage: (l) => p
   }
 }
 
-// Prefer the source file on disk, so reported line numbers count front matter that Metalsmith strips
+// Prefer the source file on disk, so reported line numbers count frontmatter that Metalsmith strips
 const sourceText = async (
   metalsmith: Metalsmith,
   filename: string,
@@ -185,7 +185,7 @@ const FENCE_DIALECTS: Record<string, Dialect> = {
   ksh: 'ksh',
 };
 
-// Codes a Markdown file excludes in its front matter, e.g. `shellcheck: { exclude: [SC2086] }`
+// Codes a Markdown file excludes in its frontmatter, e.g. `shellcheck: { exclude: [SC2086] }`
 const frontmatterExclude = (file: Metalsmith.File): string[] => {
   const exclude = (file.shellcheck as { exclude?: unknown } | undefined)?.exclude;
   if (exclude === undefined) {
@@ -194,7 +194,7 @@ const frontmatterExclude = (file: Metalsmith.File): string[] => {
   const codes = Array.isArray(exclude) ? exclude : [exclude];
   if (!codes.every((code) => typeof code === 'string' || typeof code === 'number')) {
     throw new Error(
-      `Invalid front matter "shellcheck.exclude", expected a list of ShellCheck codes: ${JSON.stringify(exclude)}`,
+      `Invalid frontmatter "shellcheck.exclude", expected a list of ShellCheck codes: ${JSON.stringify(exclude)}`,
     );
   }
   return codes.map(String);

@@ -71,7 +71,7 @@ describe('markdownLinks', () => {
     expect(markdownLinks('[empty]() ![](  )', TAGS)).toEqual([]);
   });
 
-  it('should not extract links from front matter by default', () => {
+  it('should not extract links from frontmatter by default', () => {
     const md = `---
 description: see [docs](draft.md)
 image: <img src="draft.png">
@@ -81,12 +81,12 @@ image: <img src="draft.png">
     expect(markdownLinks(md, TAGS)).toEqual(['a.md']);
   });
 
-  it('should not extract links from front matter with CRLF line endings', () => {
+  it('should not extract links from frontmatter with CRLF line endings', () => {
     const md = '---\r\ndescription: see [docs](draft.md)\r\n---\r\n\r\n[a](a.md)\r\n';
     expect(markdownLinks(md, TAGS)).toEqual(['a.md']);
   });
 
-  it('should extract links from front matter when checkFrontmatter is true', () => {
+  it('should extract links from frontmatter when checkFrontmatter is true', () => {
     const md = `---
 description: see [docs](draft.md)
 ---
