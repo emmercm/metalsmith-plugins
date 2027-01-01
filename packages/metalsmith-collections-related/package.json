@@ -1,6 +1,6 @@
 {
   "name": "metalsmith-collections-related",
-  "version": "2.1.7",
+  "version": "2.1.8",
   "description": "A Metalsmith plugin to find related files within collections.",
   "keywords": [
     "metalsmith",
@@ -51,7 +51,7 @@
     "deepmerge": "^4.3.1",
     "html-escaper": "^3.0.3",
     "natural": "^8.2.6",
-    "sanitize-html": "^2.18.1"
+    "sanitize-html": "^2.19.0"
   },
   "peerDependencies": {
     "metalsmith": "^2.5.0"

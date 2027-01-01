@@ -1,6 +1,6 @@
 {
   "name": "metalsmith-reading-time",
-  "version": "2.0.9",
+  "version": "2.0.10",
   "description": "A Metalsmith plugin to estimate pages' reading times.",
   "keywords": [
     "metalsmith",
@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "deepmerge": "^4.3.1",
-    "minimatch": "^11.0.3",
+    "minimatch": "^11.0.30",
     "reading-time": "^1.5.0"
   },
   "peerDependencies": {

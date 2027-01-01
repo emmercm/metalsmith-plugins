@@ -1,6 +1,6 @@
 {
   "name": "metalsmith-shellcheck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A Metalsmith plugin to lint shell scripts with ShellCheck.",
   "keywords": [
     "metalsmith",
@@ -48,8 +48,8 @@
     "postpack": "rm ./LICENSE"
   },
   "dependencies": {
-    "@babel/code-frame": "^8.0.6",
-    "@vscode-shellcheck/shellcheck-wasm": "^0.3.1",
+    "@babel/code-frame": "^8.1.8",
+    "@vscode-shellcheck/shellcheck-wasm": "^0.4.0",
     "async": "^3.2.6",
     "deepmerge": "^4.3.1",
     "remark-parse": "^11.0.0",
